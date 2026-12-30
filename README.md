@@ -88,9 +88,7 @@ flowchart TD
         send["send_email(...)"]
         mime["MIME multipart<br/>(body + attachment)"]
         smtp["SMTP relay"]
-        monitor["self-monitoring email"]
         send --> mime --> smtp
-        smtp --> monitor
     end
 
     excel --> send
@@ -184,12 +182,68 @@ Excel, a display alias for PDF). The email layer switches on the attachment
 type to decide how to build the message body — so the "what" of an attachment
 is decoupled from the "how" of sending it.
 
-### 5. Delivery that confirms itself
+### 5. Every delivery leaves a record
 
-Every outbound report also fires a lightweight monitoring email, so a
-successful send produces its own audit trail. Credentials are resolved at
-startup from environment variables first, then a system keyring fallback — no
-interactive input during scheduled runs, and no secrets in source.
+Each send is logged as delivered or failed. A failed send doesn't stop the
+reports after it, but it does mark the run as failed, so
+[monitoring](#monitoring-noticing-the-job-that-didnt-run) raises an alert.
+
+### 6. No secrets in source
+
+Credentials are resolved at startup from environment variables first, then a
+system keyring fallback — no interactive input during scheduled runs.
+
+---
+
+## Monitoring: noticing the job that didn't run
+
+Jobs stay quiet when they have nothing to report, so a missing email is
+ambiguous: there was nothing to send, or the job broke. Monitoring settles which.
+
+```mermaid
+flowchart LR
+    cron["cron"] --> run["job run"]
+    run -->|"start, finish,<br/>first error"| records[("run records")]
+    crontab["crontab<br/>(what should have run)"] --> status
+    records -->|"what did run"| status["GET /jobs/status"]
+    sources[("databases and<br/>legacy files")] --> ready["GET /ready"]
+    status --> zabbix["Zabbix"]
+    ready --> zabbix
+    zabbix --> alert["one alert per job,<br/>with the reason"]
+```
+
+**Scheduled jobs.** The shared logging setup records when each run started, when
+it finished and the first error it logged. The API compares those records with
+the crontab and reports each job as `ok` or what went wrong:
+
+```json
+{"jobs": [
+  {"name": "daily_sales", "status": "ok"},
+  {"name": "weekly_summary", "status": "did not start when due at 2026-01-05 06:00"},
+  {"name": "price_check", "status": "price_check crashed: KeyError: 'unit_price'"}
+]}
+```
+
+**Data sources.** A readiness endpoint reads from every source in parallel, under
+one time limit, and returns 503 with the reason if any of them fails. It is
+separate from the liveness check: a process can be up and still unable to do its
+job.
+
+Choices behind it:
+
+- **Compare against the schedule.** A job that never starts can't report its own
+  failure, so the crontab is the list of what to expect. New jobs are covered
+  without registering them anywhere.
+- **Count logged errors, not just exit codes.** A refused email is logged and the
+  job carries on, so the exit code alone would call that run a success.
+- **One alert per job.** Zabbix discovers the jobs from the endpoint. With a
+  single shared alert, a second failure would be hidden behind the first.
+- **Keep the last result while a job is running.** A job that fails every time
+  stays one open problem instead of clearing and re-alerting on each run.
+- **Alert on silence too.** If the API is down, there is no status to read, so
+  missing data raises its own alert.
+- **Never let monitoring break a report.** If a run can't be recorded, the job
+  logs a warning and carries on.
 
 ---
 
@@ -218,4 +272,5 @@ codebase:
 - **Typer** for building an interactive CLI
 - **smtplib** + `email.mime` for delivery over an internal SMTP relay
 - **cron** for unattended scheduling
+- **FastAPI** for the status and readiness endpoints, polled by **Zabbix** for alerting
 - **keyring** / environment variables for secret resolution

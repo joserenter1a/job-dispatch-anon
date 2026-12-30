@@ -54,9 +54,7 @@ flowchart TD
         send["send_email(...)"]
         mime["MIME multipart<br/>(body + attachment)"]
         smtp["SMTP relay"]
-        monitor["self-monitoring email"]
         send --> mime --> smtp
-        smtp --> monitor
     end
 
     excel --> send
@@ -95,6 +93,10 @@ flowchart TD
   call. An unrecognized header raises immediately.
 - **Runtime composition** — `Job` pulls results from `sql`, hands them to
   `formatting`, and delivers through `email`; the three layers stay independent.
-- **Self-confirming delivery** — a successful send fires a monitoring email, and
-  credentials resolve from env/keyring at startup so scheduled runs need no
-  interactive input.
+- **Recorded delivery** — each send is logged as delivered or failed, and a
+  failed send marks the run as failed.
+- **Unattended credentials** — they resolve from env/keyring at startup, so
+  scheduled runs need no interactive input.
+- **Monitoring** (not shown) — each run is recorded and compared with the crontab,
+  so Zabbix can alert on a job that failed or never started. See
+  [the README](README.md#monitoring-noticing-the-job-that-didnt-run).
